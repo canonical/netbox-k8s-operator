@@ -95,7 +95,34 @@ so NetBox keeps its data when it is integrated again.
    juju deploy netbox-k8s --channel 4/edge --base ubuntu@26.04
    ```
 
-4. Add back every integration the application had, as listed in
+4. Re-apply the configuration from `netbox-k8s-config.yaml`:
+
+   ```bash
+   juju config netbox-k8s --file=netbox-k8s-config.yaml
+   ```
+
+   If the saved configuration already contains `api-token-pepper`, grant the
+   referenced user-owned Juju secret to the newly deployed application:
+
+   ```bash
+   juju grant-secret <secret-name-or-id> netbox-k8s
+   ```
+
+5. Restore the saved API token pepper as a user-owned Juju secret before
+   integrating the existing database so existing v2 API tokens keep working:
+
+   ```bash
+   juju add-secret saved-api-token-pepper value=<pepper>
+   juju grant-secret saved-api-token-pepper netbox-k8s
+   juju config netbox-k8s api-token-pepper=<secret-id>
+   ```
+
+   If you already configured the `api-token-pepper` option in
+   `netbox-k8s-config.yaml`, the same user-owned secret is configured on the new
+   deployment. Keeping the same pepper value means existing v2 API tokens
+   remain valid.
+
+6. Add back every integration the application had, as listed in
    `netbox-k8s-status.yaml`. The required ones are
    `postgresql` and `s3`, plus one cache integration (`valkey` or `redis`):
 
@@ -113,27 +140,7 @@ so NetBox keeps its data when it is integrated again.
    juju integrate netbox-k8s:certificates self-signed-certificates
    ```
 
-5. Re-apply the configuration from `netbox-k8s-config.yaml`:
-
-   ```bash
-   juju config netbox-k8s --file=netbox-k8s-config.yaml
-   ```
-
-6. After re-applying the configuration, restore the saved API token pepper as a
-   user-owned Juju secret so existing v2 API tokens keep working:
-
-   ```bash
-   juju add-secret saved-api-token-pepper value=<pepper>
-   juju grant-secret saved-api-token-pepper netbox-k8s
-   juju config netbox-k8s api-token-pepper=<secret-id>
-   ```
-
-   If you already configured the `api-token-pepper` option in
-   `netbox-k8s-config.yaml`, the same user-owned secret is configured on the new
-   deployment. Keeping the same pepper value means existing v2 API tokens
-   remain valid.
-
-If you deploy with the `valkey` integration in step 4, you have already
+If you deploy with the `valkey` integration in step 6, you have already
 completed the Redis to Valkey switch, and you only need step 3 of the next
 section to remove the old Redis application.
 

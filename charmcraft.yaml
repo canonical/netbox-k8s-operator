@@ -34,7 +34,7 @@ extensions:
 
 actions:
   rotate-api-token-pepper:
-    description: Replace the charm-generated API token pepper. This invalidates all existing v2 API tokens and requires a single unit and confirmation.
+    description: Replace the charm-generated API token pepper. This invalidates all existing v2 API tokens and requires confirmation.
     params:
       confirm:
         type: boolean

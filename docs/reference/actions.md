@@ -6,18 +6,20 @@ action reference.
 ## `rotate-api-token-pepper`
 
 Replaces the charm-generated NetBox API token pepper. All existing v2 API tokens become
-invalid immediately and must be recreated. The pepper ID stays `1`, so the new pepper
-replaces the old one rather than adding to a growing pepper list.
+invalid and must be recreated. The pepper ID stays `1`, so the new pepper replaces the
+old one rather than adding to a growing pepper list.
 
-The action requires confirmation and must be run when NetBox has a single unit. For a
-high-availability deployment, scale down to one unit, rotate, issue replacement tokens,
-and scale back up:
+The action requires confirmation:
 
 ```shell
-juju scale-application netbox-k8s 1
 juju run netbox-k8s/leader rotate-api-token-pepper confirm=true
-juju scale-application netbox-k8s 3
 ```
 
-The action cannot rotate a pepper supplied through the `api-token-pepper` configuration
-option. To rotate a user-owned pepper, update that Juju secret instead.
+In a multi-unit deployment, units adopt the new pepper as each unit is reconciled and
+restarted. Wait until all NetBox units are `active` before issuing replacement v2 API
+tokens; tokens issued during the rollout may fail on units that have not restarted yet.
+
+The action cannot modify a pepper supplied through the `api-token-pepper` configuration
+option. To rotate a user-owned pepper, update that Juju secret instead. Units adopt the
+updated user secret independently during reconciliation, so wait until all units are
+`active` before issuing replacement tokens.

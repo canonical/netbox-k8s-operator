@@ -13,7 +13,7 @@ API_TOKEN_PEPPERS_ENV = "DJANGO_API_TOKEN_PEPPERS"
 TOKEN_PEPPER_SECRET_LABEL = "api-token-pepper"
 TOKEN_PEPPER_CONFIG_OPTION = "api-token-pepper"
 TOKEN_PEPPER_SECRET_KEY = "value"
-PEPPER_READY_PEER_KEY = "api-token-pepper-ready"
+PEPPER_NOTIFICATION_PEER_KEY = "api-token-pepper-notification"
 MIN_PEPPER_LENGTH = 50
 PEPPER_ID = 1
 
@@ -99,19 +99,23 @@ class TokenPepperStorage(ops.Object):
         except ops.SecretNotFoundError:
             return None
 
-    def initialize(self) -> None:
+    def initialize(self) -> bool:
         """Create the charm-generated pepper secret if it does not exist.
 
         Only the leader unit creates the secret, and only when no user-owned pepper
         secret is configured. The operation is idempotent.
+
+        Returns:
+            True if a new generated secret was created, False otherwise.
         """
         if not self._charm.unit.is_leader():
-            return
+            return False
         if self.uses_configured_secret:
-            return
+            return False
         if self._get_generated_secret() is not None:
-            return
+            return False
         self._charm.app.add_secret({TOKEN_PEPPER_SECRET_KEY: generate_pepper()}, label=self._label)
+        return True
 
     @property
     def is_ready(self) -> bool:

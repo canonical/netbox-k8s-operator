@@ -4,6 +4,7 @@
 
 """NetBox charm entrypoint."""
 
+import secrets
 from collections.abc import Generator
 
 import ops
@@ -16,11 +17,7 @@ from paas_charm.charm_state import CharmState
 from paas_charm.database_migration import DatabaseMigration
 
 from relations import CertificatesRelation, RedisRelation
-from token_peppers import (
-    PEPPER_READY_PEER_KEY,
-    TOKEN_PEPPER_CONFIG_OPTION,
-    TokenPepperStorage,
-)
+from token_peppers import PEPPER_NOTIFICATION_PEER_KEY, TokenPepperStorage
 
 
 class NetboxWsgiApp(WsgiApp):
@@ -46,6 +43,7 @@ class NetboxWsgiApp(WsgiApp):
             webserver: Gunicorn webserver manager.
             token_pepper: API token pepper storage.
         """
+        self._token_pepper = token_pepper
         super().__init__(
             container=container,
             charm_state=charm_state,
@@ -53,7 +51,6 @@ class NetboxWsgiApp(WsgiApp):
             database_migration=database_migration,
             webserver=webserver,
         )
-        self._token_pepper = token_pepper
 
     def gen_environment(self) -> dict[str, str]:
         """Generate the workload environment including the API token pepper.
@@ -106,15 +103,14 @@ class NetboxCharm(paas_charm.django.Charm):
             token_pepper=self._token_pepper,
         )
 
-    def _publish_pepper_ready(self) -> None:
-        """Publish a non-sensitive marker that the pepper secret is ready."""
+    def _notify_pepper_changed(self) -> None:
+        """Publish a non-sensitive peer change notification."""
         if not self.unit.is_leader():
             return
         relation = self.model.get_relation("peers")
         if relation is None:
             return
-        if relation.data[self.app].get(PEPPER_READY_PEER_KEY) != "true":
-            relation.data[self.app][PEPPER_READY_PEER_KEY] = "true"
+        relation.data[self.app][PEPPER_NOTIFICATION_PEER_KEY] = secrets.token_hex(8)
 
     def is_ready(self) -> bool:
         """Check that the charm and its API token pepper are ready.
@@ -122,7 +118,7 @@ class NetboxCharm(paas_charm.django.Charm):
         Returns:
             True if the charm is ready to start the workload application.
         """
-        self._token_pepper.initialize()
+        created = self._token_pepper.initialize()
         try:
             self._token_pepper.get_pepper()
         except RuntimeError:
@@ -135,7 +131,8 @@ class NetboxCharm(paas_charm.django.Charm):
                 ops.BlockedStatus(f"Invalid API token pepper configuration: {exc}")
             )
             return False
-        self._publish_pepper_ready()
+        if created:
+            self._notify_pepper_changed()
         return super().is_ready()
 
     def _on_rotate_api_token_pepper_action(self, event: ops.ActionEvent) -> None:
@@ -153,17 +150,6 @@ class NetboxCharm(paas_charm.django.Charm):
                 "rerun with confirm=true"
             )
             return
-        if self.app.planned_units() > 1:
-            event.fail(
-                "scale the application to a single unit before rotating the API token pepper"
-            )
-            return
-        if self._token_pepper.uses_configured_secret:
-            event.fail(
-                f"{TOKEN_PEPPER_CONFIG_OPTION} uses a user-owned secret; "
-                "rotate that Juju secret instead"
-            )
-            return
         try:
             self._token_pepper.get_pepper()
         except RuntimeError:
@@ -178,18 +164,23 @@ class NetboxCharm(paas_charm.django.Charm):
             event.fail("app container is not ready")
             return
         service_name = self._workload_config.service_name
-        services = container.get_services(service_name)
-        if service_name in services and services[service_name].is_running():
-            container.stop(service_name)
-
-        self._token_pepper.rotate()
+        try:
+            services = container.get_services(service_name)
+            if service_name in services and services[service_name].is_running():
+                container.stop(service_name)
+            self._token_pepper.rotate()
+            self._notify_pepper_changed()
+        except (ValueError, RuntimeError, ops.ModelError) as exc:
+            event.fail(str(exc))
+            return
+        finally:
+            self._reconcile()
         event.set_results(
             {
                 "status": "success",
                 "warning": "Existing v2 API tokens are no longer valid.",
             }
         )
-        self._reconcile()
 
     def _missing_custom_relations(self) -> Generator[str, None, None]:
         """Report Valkey, the default cache, when no cache integration is present.

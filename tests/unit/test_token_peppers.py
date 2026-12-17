@@ -8,15 +8,14 @@ from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
-import ops
 import pytest
 import yaml
-from ops import testing
+from ops import pebble, testing
 
 from charm import NetboxCharm
 from token_peppers import (
     API_TOKEN_PEPPERS_ENV,
-    PEPPER_READY_PEER_KEY,
+    PEPPER_NOTIFICATION_PEER_KEY,
     TOKEN_PEPPER_CONFIG_OPTION,
     TOKEN_PEPPER_SECRET_KEY,
     TOKEN_PEPPER_SECRET_LABEL,
@@ -42,6 +41,7 @@ def context(tmp_path: Path) -> Iterator[testing.Context[NetboxCharm]]:
         ingress={"interface": "ingress", "limit": 1},
         logging={"interface": "loki_push_api"},
     )
+    manifest["config"]["options"]["webserver-worker-class"] = {"type": "string"}
     manifest["actions"] = {
         **manifest.get("actions", {}),
         "rotate-secret-key": {},
@@ -59,12 +59,13 @@ def make_state(
     config: dict[str, str] | None = None,
     secrets: list[testing.Secret] | None = None,
     can_connect: bool = False,
+    container: testing.Container | None = None,
 ) -> testing.State:
     return testing.State(
         leader=leader,
         config=config or {},
         relations=[testing.PeerRelation("peers")],
-        containers=[testing.Container("app", can_connect=can_connect)],
+        containers=[container or testing.Container("app", can_connect=can_connect)],
         secrets=secrets or [],
     )
 
@@ -106,7 +107,9 @@ def test_leader_initializes_pepper_secret(context: testing.Context[NetboxCharm])
     assert secret.owner == "app"
     assert len(pepper) >= 50
     peers = next(relation for relation in new_state.relations if relation.endpoint == "peers")
-    assert peers.local_app_data[PEPPER_READY_PEER_KEY] == "true"
+    notification = peers.local_app_data[PEPPER_NOTIFICATION_PEER_KEY]
+    assert notification
+    assert pepper not in notification
 
 
 def test_non_leader_waits_for_pepper_secret(context: testing.Context[NetboxCharm]) -> None:
@@ -159,6 +162,40 @@ def test_workload_environment_contains_single_pepper(
     assert json.loads(environment[API_TOKEN_PEPPERS_ENV]) == {"1": pepper}
 
 
+def test_create_app_with_explicit_worker_class(
+    context: testing.Context[NetboxCharm],
+) -> None:
+    """
+    arrange: A generated pepper secret and an explicit webserver worker class are set.
+    act: Create the WSGI application.
+    assert: The application initializes and includes the API token pepper.
+    """
+    pepper = "a" * 60
+    app_secret = testing.Secret(
+        label="app-secret-key",
+        owner="app",
+        tracked_content={"value": "s" * 60},
+    )
+    container = testing.Container(
+        "app",
+        can_connect=True,
+        layers={
+            "base": pebble.Layer(
+                {"services": {"django": {"override": "merge", "command": "gunicorn -k sync app"}}}
+            )
+        },
+    )
+    state = make_state(
+        config={"webserver-worker-class": "sync"},
+        secrets=[generated_secret(pepper), app_secret],
+        container=container,
+    )
+    with context(context.on.update_status(), state) as manager:
+        environment = manager.charm._create_app().gen_environment()
+
+    assert json.loads(environment[API_TOKEN_PEPPERS_ENV]) == {"1": pepper}
+
+
 def test_configured_user_secret_takes_precedence(
     context: testing.Context[NetboxCharm],
 ) -> None:
@@ -194,12 +231,14 @@ def test_configured_secret_does_not_generate_app_secret(
     """
     arrange: A user-owned pepper secret is configured without a generated secret.
     act: Reconcile the charm as leader.
-    assert: No application-owned pepper secret is created.
+    assert: No generated secret or peer notification is created.
     """
     new_state = context.run(context.on.config_changed(), configured_state("c" * 60))
 
     with pytest.raises(KeyError):
         new_state.get_secret(label=TOKEN_PEPPER_SECRET_LABEL)
+    peers = next(relation for relation in new_state.relations if relation.endpoint == "peers")
+    assert PEPPER_NOTIFICATION_PEER_KEY not in peers.local_app_data
 
 
 def test_configured_secret_invalid_blocks_charm(context: testing.Context[NetboxCharm]) -> None:
@@ -241,6 +280,10 @@ def test_rotate_action_replaces_pepper(context: testing.Context[NetboxCharm]) ->
     assert new_pepper != old_pepper
     assert len(new_pepper) >= 50
     assert all(new_pepper not in str(value) for value in context.action_results.values())
+    peers = next(relation for relation in new_state.relations if relation.endpoint == "peers")
+    notification = peers.local_app_data[PEPPER_NOTIFICATION_PEER_KEY]
+    assert notification
+    assert new_pepper not in notification
 
 
 @pytest.mark.parametrize("params", [None, {"confirm": False}])
@@ -256,24 +299,6 @@ def test_rotate_action_requires_confirmation(
 
     with pytest.raises(testing.ActionFailed, match="confirm=true"):
         context.run(context.on.action("rotate-api-token-pepper", params=params), state)
-
-
-def test_rotate_action_requires_single_unit(context: testing.Context[NetboxCharm]) -> None:
-    """
-    arrange: The application has more than one planned unit.
-    act: Run the rotate-api-token-pepper action with confirmation.
-    assert: The action fails before changing the secret.
-    """
-    state = make_state(secrets=[generated_secret("a" * 60)], can_connect=True)
-
-    with (
-        patch.object(ops.Application, "planned_units", return_value=2),
-        pytest.raises(testing.ActionFailed, match="single unit"),
-    ):
-        context.run(
-            context.on.action("rotate-api-token-pepper", params={"confirm": True}),
-            state,
-        )
 
 
 def test_rotate_action_requires_leader(context: testing.Context[NetboxCharm]) -> None:
