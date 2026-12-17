@@ -17,7 +17,11 @@ from paas_charm.charm_state import CharmState
 from paas_charm.database_migration import DatabaseMigration
 
 from relations import CertificatesRelation, RedisRelation
-from token_peppers import PEPPER_NOTIFICATION_PEER_KEY, TokenPepperStorage
+from token_peppers import (
+    PEPPER_NOTIFICATION_PEER_KEY,
+    TOKEN_PEPPER_CONFIG_OPTION,
+    TokenPepperStorage,
+)
 
 
 class NetboxWsgiApp(WsgiApp):
@@ -148,6 +152,12 @@ class NetboxCharm(paas_charm.django.Charm):
             event.fail(
                 "rotating the API token pepper invalidates all existing v2 API tokens; "
                 "rerun with confirm=true"
+            )
+            return
+        if self._token_pepper.uses_configured_secret:
+            event.fail(
+                f"{TOKEN_PEPPER_CONFIG_OPTION} uses a user-owned secret; "
+                "rotate that Juju secret instead"
             )
             return
         try:

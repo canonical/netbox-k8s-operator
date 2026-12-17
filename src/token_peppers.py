@@ -111,6 +111,9 @@ class TokenPepperStorage(ops.Object):
         if not self._charm.unit.is_leader():
             return False
         if self.uses_configured_secret:
+            secret = self._get_generated_secret()
+            if secret is not None:
+                secret.remove_all_revisions()
             return False
         if self._get_generated_secret() is not None:
             return False

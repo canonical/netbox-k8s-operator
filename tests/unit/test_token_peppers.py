@@ -241,6 +241,29 @@ def test_configured_secret_does_not_generate_app_secret(
     assert PEPPER_NOTIFICATION_PEER_KEY not in peers.local_app_data
 
 
+def test_configured_secret_removes_superseded_generated_secret(
+    context: testing.Context[NetboxCharm],
+) -> None:
+    """
+    arrange: A generated pepper secret and a configured user secret both exist.
+    act: Reconcile the charm with the configured secret enabled.
+    assert: The superseded generated secret is removed so it cannot be reused.
+    """
+    state = configured_state("c" * 60)
+    state = testing.State(
+        leader=True,
+        config=state.config,
+        relations=[testing.PeerRelation("peers")],
+        containers=[testing.Container("app", can_connect=False)],
+        secrets=[*state.secrets, generated_secret("a" * 60)],
+    )
+
+    new_state = context.run(context.on.config_changed(), state)
+
+    with pytest.raises(KeyError):
+        new_state.get_secret(label=TOKEN_PEPPER_SECRET_LABEL)
+
+
 def test_configured_secret_invalid_blocks_charm(context: testing.Context[NetboxCharm]) -> None:
     """
     arrange: A configured user secret has an invalid pepper.
