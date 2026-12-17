@@ -3,7 +3,6 @@
 
 """Tests for the NetBox API token pepper storage."""
 
-import json
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
@@ -14,7 +13,6 @@ from ops import pebble, testing
 
 from charm import NetboxCharm
 from token_peppers import (
-    API_TOKEN_PEPPERS_ENV,
     PEPPER_NOTIFICATION_PEER_KEY,
     TOKEN_PEPPER_CONFIG_OPTION,
     TOKEN_PEPPER_SECRET_KEY,
@@ -157,9 +155,11 @@ def test_workload_environment_contains_single_pepper(
         context.on.update_status(),
         make_state(secrets=[generated_secret(pepper), app_secret]),
     ) as manager:
-        environment = manager.charm._create_app().gen_environment()
+        framework_config = manager.charm.get_framework_config()
+        environment = manager.charm._gen_environment()
 
-    assert json.loads(environment[API_TOKEN_PEPPERS_ENV]) == {"1": pepper}
+    assert framework_config.api_token_pepper == pepper
+    assert environment["DJANGO_API_TOKEN_PEPPER"] == pepper
 
 
 def test_create_app_with_explicit_worker_class(
@@ -191,9 +191,9 @@ def test_create_app_with_explicit_worker_class(
         container=container,
     )
     with context(context.on.update_status(), state) as manager:
-        environment = manager.charm._create_app().gen_environment()
+        environment = manager.charm._gen_environment()
 
-    assert json.loads(environment[API_TOKEN_PEPPERS_ENV]) == {"1": pepper}
+    assert environment["DJANGO_API_TOKEN_PEPPER"] == pepper
 
 
 def test_configured_user_secret_takes_precedence(
@@ -218,11 +218,27 @@ def test_configured_user_secret_takes_precedence(
         ],
     )
 
+    state = testing.State(
+        leader=True,
+        config=state.config,
+        relations=[testing.PeerRelation("peers")],
+        containers=[testing.Container("app", can_connect=False)],
+        secrets=[
+            *state.secrets,
+            testing.Secret(
+                label="app-secret-key",
+                owner="app",
+                tracked_content={"value": "s" * 60},
+            ),
+        ],
+    )
     with context(context.on.config_changed(), state) as manager:
-        environment = manager.charm._token_pepper.get_environment()
+        framework_config = manager.charm.get_framework_config()
+        environment = manager.charm._gen_environment()
         manager.run()
 
-    assert json.loads(environment[API_TOKEN_PEPPERS_ENV]) == {"1": configured_pepper}
+    assert framework_config.api_token_pepper == configured_pepper
+    assert environment["DJANGO_API_TOKEN_PEPPER"] == configured_pepper
 
 
 def test_configured_secret_does_not_generate_app_secret(

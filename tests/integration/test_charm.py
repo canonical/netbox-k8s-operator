@@ -91,10 +91,8 @@ def test_netbox_v2_token_and_pepper_rotation(juju: jubilant.Juju, netbox_app: Ap
         juju.ssh(f"{netbox_app.name}/0", "/charm/bin/pebble plan", container="app")
     )
     environment = plan["services"]["django"]["environment"]
-    peppers = json.loads(environment["DJANGO_API_TOKEN_PEPPERS"])
-    assert list(peppers) == ["1"]
-    assert len(peppers["1"]) >= 50
-    first_pepper = peppers["1"]
+    first_pepper = environment["DJANGO_API_TOKEN_PEPPER"]
+    assert len(first_pepper) >= 50
 
     username, password = create_admin_user(juju, netbox_app)
     first_res = provision_token(base_url, username, password, 2)
@@ -132,9 +130,7 @@ def test_netbox_v2_token_and_pepper_rotation(juju: jubilant.Juju, netbox_app: Ap
         juju.ssh(f"{netbox_app.name}/0", "/charm/bin/pebble plan", container="app")
     )
     environment = plan["services"]["django"]["environment"]
-    peppers = json.loads(environment["DJANGO_API_TOKEN_PEPPERS"])
-    assert list(peppers) == ["1"]
-    assert peppers["1"] != first_pepper
+    assert environment["DJANGO_API_TOKEN_PEPPER"] != first_pepper
 
     res = requests.get(
         f"{base_url}/api/users/tokens/{first_token['id']}/",

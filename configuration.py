@@ -101,15 +101,11 @@ REDIS = {
 # FIXME This is becausse currently the 12 factor in sending a small secret_key. Pending to fix.
 SECRET_KEY = os.environ['DJANGO_SECRET_KEY'] * 2
 
-# Cryptographic peppers used to hash v2 API tokens. The charm generates these in a
-# Juju secret and passes them as a JSON mapping of pepper ID to pepper value.
+# Cryptographic pepper used to hash v2 API tokens. The charm generates it in a
+# Juju secret and passes it to the Django framework configuration.
 # https://netboxlabs.com/docs/netbox/configuration/required-parameters/#api_token_peppers
-_api_token_peppers = os.environ.get("DJANGO_API_TOKEN_PEPPERS")
-API_TOKEN_PEPPERS = (
-    {int(pepper_id): pepper for pepper_id, pepper in json.loads(_api_token_peppers).items()}
-    if _api_token_peppers
-    else {}
-)
+_api_token_pepper = os.environ.get("DJANGO_API_TOKEN_PEPPER")
+API_TOKEN_PEPPERS = {1: _api_token_pepper} if _api_token_pepper else {}
 
 
 #########################

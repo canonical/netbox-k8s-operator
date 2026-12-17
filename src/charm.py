@@ -5,66 +5,50 @@
 """NetBox charm entrypoint."""
 
 import secrets
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 
 import ops
 import paas_charm.django
 from charms.redis_k8s.v0.redis import RedisRelationCharmEvents
-from paas_charm._gunicorn.webserver import GunicornWebserver
-from paas_charm._gunicorn.wsgi_app import WsgiApp
-from paas_charm.app import App, WorkloadConfig
-from paas_charm.charm_state import CharmState
-from paas_charm.database_migration import DatabaseMigration
+from paas_charm.django.charm import DjangoConfig
+from pydantic import Field, field_validator
 
 from relations import CertificatesRelation, RedisRelation
 from token_peppers import (
     PEPPER_NOTIFICATION_PEER_KEY,
     TOKEN_PEPPER_CONFIG_OPTION,
+    TOKEN_PEPPER_SECRET_KEY,
     TokenPepperStorage,
+    parse_secret_value,
 )
 
 
-class NetboxWsgiApp(WsgiApp):
-    """NetBox WSGI application that includes the API token pepper."""
+class NetboxDjangoConfig(DjangoConfig):
+    """Django framework configuration with API token pepper support."""
 
-    def __init__(
-        self,
-        *,
-        container: ops.Container,
-        charm_state: CharmState,
-        workload_config: WorkloadConfig,
-        database_migration: DatabaseMigration,
-        webserver: GunicornWebserver,
-        token_pepper: TokenPepperStorage,
-    ) -> None:
-        """Initialize the NetBox WSGI application.
+    api_token_pepper: str | None = Field(alias=TOKEN_PEPPER_CONFIG_OPTION, default=None)
+
+    @field_validator("api_token_pepper", mode="before")
+    @classmethod
+    def resolve_api_token_pepper(cls, value: object) -> str | None:
+        """Resolve a secret-typed configuration value into the pepper string.
 
         Args:
-            container: Workload container.
-            charm_state: Current charm state.
-            workload_config: Workload configuration.
-            database_migration: Database migration manager.
-            webserver: Gunicorn webserver manager.
-            token_pepper: API token pepper storage.
-        """
-        self._token_pepper = token_pepper
-        super().__init__(
-            container=container,
-            charm_state=charm_state,
-            workload_config=workload_config,
-            database_migration=database_migration,
-            webserver=webserver,
-        )
-
-    def gen_environment(self) -> dict[str, str]:
-        """Generate the workload environment including the API token pepper.
+            value: Raw configuration value from Juju.
 
         Returns:
-            The final workload environment.
+            The validated pepper, or None when unset.
+
+        Raises:
+            ValueError: If the configuration value is malformed.
         """
-        environment = super().gen_environment()
-        environment.update(self._token_pepper.get_environment())
-        return environment
+        if value is None:
+            return None
+        if isinstance(value, Mapping):
+            return parse_secret_value(value, TOKEN_PEPPER_CONFIG_OPTION)
+        if isinstance(value, str):
+            return parse_secret_value({TOKEN_PEPPER_SECRET_KEY: value}, TOKEN_PEPPER_CONFIG_OPTION)
+        raise ValueError(f"invalid {TOKEN_PEPPER_CONFIG_OPTION} configuration")
 
 
 class NetboxCharm(paas_charm.django.Charm):
@@ -72,6 +56,7 @@ class NetboxCharm(paas_charm.django.Charm):
 
     on = RedisRelationCharmEvents()  # type: ignore[assignment]
     custom_relations = [CertificatesRelation, RedisRelation]
+    framework_config_class = NetboxDjangoConfig
 
     def __init__(self, framework: ops.Framework) -> None:
         """Initialize the NetBox charm.
@@ -86,27 +71,6 @@ class NetboxCharm(paas_charm.django.Charm):
             self._on_rotate_api_token_pepper_action,
         )
 
-    def _create_app(self) -> App:
-        """Create the NetBox WSGI application.
-
-        Returns:
-            A new NetBox WSGI application instance.
-        """
-        charm_state = self._create_charm_state()
-        webserver = GunicornWebserver(
-            webserver_config=self.create_webserver_config(),
-            workload_config=self._workload_config,
-            container=self.unit.get_container(self._workload_config.container_name),
-        )
-        return NetboxWsgiApp(
-            container=self._container,
-            charm_state=charm_state,
-            workload_config=self._workload_config,
-            database_migration=self._database_migration,
-            webserver=webserver,
-            token_pepper=self._token_pepper,
-        )
-
     def _notify_pepper_changed(self) -> None:
         """Publish a non-sensitive peer change notification."""
         if not self.unit.is_leader():
@@ -115,6 +79,19 @@ class NetboxCharm(paas_charm.django.Charm):
         if relation is None:
             return
         relation.data[self.app][PEPPER_NOTIFICATION_PEER_KEY] = secrets.token_hex(8)
+
+    def get_framework_config(self) -> NetboxDjangoConfig:
+        """Return framework configuration including the API token pepper.
+
+        Returns:
+            The framework configuration.
+        """
+        config = super().get_framework_config()
+        if not isinstance(config, NetboxDjangoConfig):
+            raise TypeError("unexpected framework configuration type")
+        if config.api_token_pepper is None:
+            config.api_token_pepper = self._token_pepper.get_pepper()
+        return config
 
     def is_ready(self) -> bool:
         """Check that the charm and its API token pepper are ready.
@@ -162,35 +139,21 @@ class NetboxCharm(paas_charm.django.Charm):
             return
         try:
             self._token_pepper.get_pepper()
+            self._token_pepper.rotate()
         except RuntimeError:
             event.fail("charm is still initializing")
             return
         except (ValueError, ops.ModelError) as exc:
             event.fail(str(exc))
             return
-
-        container = self.unit.get_container(self._workload_config.container_name)
-        if not container.can_connect():
-            event.fail("app container is not ready")
-            return
-        service_name = self._workload_config.service_name
-        try:
-            services = container.get_services(service_name)
-            if service_name in services and services[service_name].is_running():
-                container.stop(service_name)
-            self._token_pepper.rotate()
-            self._notify_pepper_changed()
-        except (ValueError, RuntimeError, ops.ModelError) as exc:
-            event.fail(str(exc))
-            return
-        finally:
-            self._reconcile()
+        self._notify_pepper_changed()
         event.set_results(
             {
                 "status": "success",
                 "warning": "Existing v2 API tokens are no longer valid.",
             }
         )
+        self._reconcile()
 
     def _missing_custom_relations(self) -> Generator[str, None, None]:
         """Report Valkey, the default cache, when no cache integration is present.

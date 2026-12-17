@@ -151,28 +151,26 @@ class TestCsrfTrustedOrigins:
         ]
 
 
-class TestApiTokenPeppers:
+class TestApiTokenPepper:
     """Tests for the API_TOKEN_PEPPERS setting."""
 
-    def test_missing_peppers(self):
+    def test_missing_pepper(self):
         """
-        arrange: DJANGO_API_TOKEN_PEPPERS is not set.
+        arrange: DJANGO_API_TOKEN_PEPPER is not set.
         act: Load the configuration module.
         assert: API_TOKEN_PEPPERS is empty.
         """
         config = _load_configuration({})
         assert config["API_TOKEN_PEPPERS"] == {}
 
-    def test_parses_peppers(self):
+    def test_single_pepper(self):
         """
-        arrange: DJANGO_API_TOKEN_PEPPERS contains a JSON mapping.
+        arrange: DJANGO_API_TOKEN_PEPPER is set.
         act: Load the configuration module.
-        assert: API_TOKEN_PEPPERS maps integer pepper IDs to pepper values.
+        assert: API_TOKEN_PEPPERS maps fixed pepper ID 1 to the pepper value.
         """
-        config = _load_configuration(
-            {"DJANGO_API_TOKEN_PEPPERS": '{"1": "first-pepper", "2": "second-pepper"}'}
-        )
-        assert config["API_TOKEN_PEPPERS"] == {1: "first-pepper", 2: "second-pepper"}
+        config = _load_configuration({"DJANGO_API_TOKEN_PEPPER": "a" * 60})
+        assert config["API_TOKEN_PEPPERS"] == {1: "a" * 60}
 
 
 @pytest.mark.parametrize("debug", [None, "false", "true"])

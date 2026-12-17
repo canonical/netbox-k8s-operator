@@ -3,19 +3,16 @@
 
 """Manage the NetBox API token pepper stored in a Juju secret."""
 
-import json
 import secrets
 from collections.abc import Mapping
 
 import ops
 
-API_TOKEN_PEPPERS_ENV = "DJANGO_API_TOKEN_PEPPERS"
 TOKEN_PEPPER_SECRET_LABEL = "api-token-pepper"
 TOKEN_PEPPER_CONFIG_OPTION = "api-token-pepper"
 TOKEN_PEPPER_SECRET_KEY = "value"
 PEPPER_NOTIFICATION_PEER_KEY = "api-token-pepper-notification"
 MIN_PEPPER_LENGTH = 50
-PEPPER_ID = 1
 
 
 def generate_pepper() -> str:
@@ -150,21 +147,6 @@ class TokenPepperStorage(ops.Object):
         if secret is None:
             raise RuntimeError("API token pepper secret is not initialized")
         return parse_secret_value(secret.get_content(refresh=True), TOKEN_PEPPER_SECRET_LABEL)
-
-    def get_environment(self) -> dict[str, str]:
-        """Return the workload environment containing the configured pepper.
-
-        Returns:
-            Environment variable mapping for the workload.
-
-        Raises:
-            RuntimeError: If the pepper secret has not been created yet.
-            ValueError: If configured or generated secret content is invalid.
-        """
-        pepper = self.get_pepper()
-        return {
-            API_TOKEN_PEPPERS_ENV: json.dumps({str(PEPPER_ID): pepper}),
-        }
 
     def rotate(self) -> None:
         """Replace the generated pepper value.
