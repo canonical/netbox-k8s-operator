@@ -151,6 +151,30 @@ class TestCsrfTrustedOrigins:
         ]
 
 
+class TestApiTokenPeppers:
+    """Tests for the API_TOKEN_PEPPERS setting."""
+
+    def test_missing_peppers(self):
+        """
+        arrange: DJANGO_API_TOKEN_PEPPERS is not set.
+        act: Load the configuration module.
+        assert: API_TOKEN_PEPPERS is empty.
+        """
+        config = _load_configuration({})
+        assert config["API_TOKEN_PEPPERS"] == {}
+
+    def test_parses_peppers(self):
+        """
+        arrange: DJANGO_API_TOKEN_PEPPERS contains a JSON mapping.
+        act: Load the configuration module.
+        assert: API_TOKEN_PEPPERS maps integer pepper IDs to pepper values.
+        """
+        config = _load_configuration(
+            {"DJANGO_API_TOKEN_PEPPERS": '{"1": "first-pepper", "2": "second-pepper"}'}
+        )
+        assert config["API_TOKEN_PEPPERS"] == {1: "first-pepper", 2: "second-pepper"}
+
+
 @pytest.mark.parametrize("debug", [None, "false", "true"])
 def test_logging_respects_django_debug(debug: str | None):
     config = _load_configuration({} if debug is None else {"DJANGO_DEBUG": debug})

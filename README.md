@@ -38,6 +38,7 @@ To begin, refer to the [tutorial](https://charmhub.io/netbox-k8s/docs/tutorial-g
 The following actions are available for this charm:
 
 * **create-superuser**: Create a new Django superuser account.
+* **rotate-api-token-pepper**: Rotate the API token pepper. New v2 API tokens use the new pepper and existing tokens remain valid.
 * **rotate-secret-key**: Rotate the secret key. Users will be forced to log in again. This might be useful if a security breach occurs.
 
 You can obtain more information on the [netbox-k8s actions](https://charmhub.io/netbox-k8s/actions).

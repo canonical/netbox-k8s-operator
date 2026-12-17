@@ -32,6 +32,10 @@ links:
 extensions:
   - django-framework
 
+actions:
+  rotate-api-token-pepper:
+    description: Rotate the API token pepper. New v2 API tokens use the new pepper and existing tokens remain valid.
+
 charm-libs:
   - lib: redis_k8s.redis
     version: '0'
