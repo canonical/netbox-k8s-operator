@@ -64,8 +64,8 @@ On Juju 3.x and 4.0, remove the application and deploy it again on the new
 base. The PostgreSQL, S3 and other integrated applications stay in the model,
 so NetBox keeps its data when it is integrated again.
 
-1. Back up the current configuration and integrations, since removing the
-   application discards them:
+1. Back up the current configuration, integrations, and API token pepper, since
+   removing the application discards them:
 
    ```bash
    juju config netbox-k8s --format=yaml > netbox-k8s-config.yaml
@@ -76,6 +76,11 @@ so NetBox keeps its data when it is integrated again.
    `relations` section of `netbox-k8s-status.yaml` lists the endpoints and
    applications NetBox is integrated with. Keep both files until the new
    deployment is `active`.
+
+   If NetBox uses the charm-generated API token pepper, reveal the
+   application-owned `api-token-pepper` secret and securely save its `value`
+   field before removing the application. Existing v2 API tokens stop working if
+   the pepper is lost.
 
 2. Remove the NetBox application and wait until it is gone:
 
@@ -113,6 +118,20 @@ so NetBox keeps its data when it is integrated again.
    ```bash
    juju config netbox-k8s --file=netbox-k8s-config.yaml
    ```
+
+6. After re-applying the configuration, restore the saved API token pepper as a
+   user-owned Juju secret so existing v2 API tokens keep working:
+
+   ```bash
+   juju add-secret saved-api-token-pepper value=<pepper>
+   juju grant-secret saved-api-token-pepper netbox-k8s
+   juju config netbox-k8s api-token-pepper=<secret-id>
+   ```
+
+   If you already configured the `api-token-pepper` option in
+   `netbox-k8s-config.yaml`, the same user-owned secret is configured on the new
+   deployment. Keeping the same pepper value means existing v2 API tokens
+   remain valid.
 
 If you deploy with the `valkey` integration in step 4, you have already
 completed the Redis to Valkey switch, and you only need step 3 of the next

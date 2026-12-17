@@ -1,13 +1,14 @@
 # Copyright 2026 Canonical Ltd.
 # See LICENSE file for licensing details.
 
-"""Tests for the charm-managed NetBox API token peppers."""
+"""Tests for the NetBox API token pepper storage."""
 
 import json
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
+import ops
 import pytest
 import yaml
 from ops import testing
@@ -15,10 +16,12 @@ from ops import testing
 from charm import NetboxCharm
 from token_peppers import (
     API_TOKEN_PEPPERS_ENV,
-    TOKEN_PEPPERS_SECRET_LABEL,
+    PEPPER_READY_PEER_KEY,
+    TOKEN_PEPPER_CONFIG_OPTION,
+    TOKEN_PEPPER_SECRET_KEY,
+    TOKEN_PEPPER_SECRET_LABEL,
     generate_pepper,
-    parse_peppers,
-    pepper_secret_key,
+    parse_secret_value,
 )
 
 
@@ -51,21 +54,42 @@ def context(tmp_path: Path) -> Iterator[testing.Context[NetboxCharm]]:
 
 
 def make_state(
-    *, leader: bool = True, secrets: list[testing.Secret] | None = None
+    *,
+    leader: bool = True,
+    config: dict[str, str] | None = None,
+    secrets: list[testing.Secret] | None = None,
+    can_connect: bool = False,
 ) -> testing.State:
     return testing.State(
         leader=leader,
+        config=config or {},
         relations=[testing.PeerRelation("peers")],
-        containers=[testing.Container("app", can_connect=False)],
+        containers=[testing.Container("app", can_connect=can_connect)],
         secrets=secrets or [],
     )
 
 
-def stored_secret(pepper: str) -> testing.Secret:
+def generated_secret(pepper: str) -> testing.Secret:
     return testing.Secret(
-        label=TOKEN_PEPPERS_SECRET_LABEL,
+        label=TOKEN_PEPPER_SECRET_LABEL,
         owner="app",
-        tracked_content={pepper_secret_key(1): pepper},
+        tracked_content={TOKEN_PEPPER_SECRET_KEY: pepper},
+    )
+
+
+def configured_state(
+    pepper: str, *, leader: bool = True, can_connect: bool = False
+) -> testing.State:
+    secret_id = "secret:abcdefghijklmnopqrst"
+    secret = testing.Secret(
+        id=secret_id,
+        tracked_content={TOKEN_PEPPER_SECRET_KEY: pepper},
+    )
+    return make_state(
+        leader=leader,
+        config={TOKEN_PEPPER_CONFIG_OPTION: secret_id},
+        secrets=[secret],
+        can_connect=can_connect,
     )
 
 
@@ -73,15 +97,16 @@ def test_leader_initializes_pepper_secret(context: testing.Context[NetboxCharm])
     """
     arrange: Deploy the charm without a pepper secret.
     act: Reconcile the charm as leader.
-    assert: An application-owned secret containing pepper ID 1 is created.
+    assert: An application-owned secret with a single value and a peer marker is created.
     """
     new_state = context.run(context.on.config_changed(), make_state())
 
-    secret = new_state.get_secret(label=TOKEN_PEPPERS_SECRET_LABEL)
-    peppers = parse_peppers(secret.tracked_content)
+    secret = new_state.get_secret(label=TOKEN_PEPPER_SECRET_LABEL)
+    pepper = parse_secret_value(secret.tracked_content, TOKEN_PEPPER_SECRET_LABEL)
     assert secret.owner == "app"
-    assert list(peppers) == [1]
-    assert len(peppers[1]) >= 50
+    assert len(pepper) >= 50
+    peers = next(relation for relation in new_state.relations if relation.endpoint == "peers")
+    assert peers.local_app_data[PEPPER_READY_PEER_KEY] == "true"
 
 
 def test_non_leader_waits_for_pepper_secret(context: testing.Context[NetboxCharm]) -> None:
@@ -93,61 +118,162 @@ def test_non_leader_waits_for_pepper_secret(context: testing.Context[NetboxCharm
     new_state = context.run(context.on.config_changed(), make_state(leader=False))
 
     with pytest.raises(KeyError):
-        new_state.get_secret(label=TOKEN_PEPPERS_SECRET_LABEL)
+        new_state.get_secret(label=TOKEN_PEPPER_SECRET_LABEL)
     assert new_state.unit_status == testing.WaitingStatus("Waiting for API token pepper creation")
 
 
-def test_workload_environment_contains_peppers(context: testing.Context[NetboxCharm]) -> None:
+def test_follower_uses_leader_created_secret(context: testing.Context[NetboxCharm]) -> None:
     """
-    arrange: A pepper secret with two peppers exists.
-    act: Read the peppers and generate the workload environment.
-    assert: The peppers are parsed into an integer-keyed mapping and exposed as JSON.
+    arrange: A leader-created pepper secret exists on a non-leader unit.
+    act: Reconcile the charm.
+    assert: The follower reads the shared secret and proceeds past pepper readiness.
     """
-    first_pepper = "a" * 60
-    second_pepper = "b" * 60
-    secret = testing.Secret(
-        label=TOKEN_PEPPERS_SECRET_LABEL,
-        owner="app",
-        tracked_content={
-            pepper_secret_key(1): first_pepper,
-            pepper_secret_key(2): second_pepper,
-        },
+    new_state = context.run(
+        context.on.config_changed(),
+        make_state(leader=False, secrets=[generated_secret("a" * 60)]),
     )
 
+    assert new_state.unit_status != testing.WaitingStatus("Waiting for API token pepper creation")
+
+
+def test_workload_environment_contains_single_pepper(
+    context: testing.Context[NetboxCharm],
+) -> None:
+    """
+    arrange: A generated pepper secret and an application secret key exist.
+    act: Generate the workload environment.
+    assert: The pepper is exposed under fixed pepper ID 1.
+    """
+    pepper = "a" * 60
     app_secret = testing.Secret(
         label="app-secret-key",
         owner="app",
         tracked_content={"value": "s" * 60},
     )
-    with context(context.on.update_status(), make_state(secrets=[secret, app_secret])) as manager:
-        environment = manager.charm._token_peppers.get_environment()
-        app_environment = manager.charm._create_app().gen_environment()
+    with context(
+        context.on.update_status(),
+        make_state(secrets=[generated_secret(pepper), app_secret]),
+    ) as manager:
+        environment = manager.charm._create_app().gen_environment()
 
-    assert json.loads(environment[API_TOKEN_PEPPERS_ENV]) == {
-        "1": first_pepper,
-        "2": second_pepper,
-    }
-    assert app_environment[API_TOKEN_PEPPERS_ENV] == environment[API_TOKEN_PEPPERS_ENV]
+    assert json.loads(environment[API_TOKEN_PEPPERS_ENV]) == {"1": pepper}
 
 
-def test_rotate_action_adds_new_pepper(context: testing.Context[NetboxCharm]) -> None:
+def test_configured_user_secret_takes_precedence(
+    context: testing.Context[NetboxCharm],
+) -> None:
     """
-    arrange: A pepper secret with pepper ID 1 exists.
-    act: Run the rotate-api-token-pepper action as leader.
-    assert: Pepper ID 2 is added and pepper ID 1 is preserved.
+    arrange: Both a configured user secret and a generated secret exist.
+    act: Reconcile and read the workload environment.
+    assert: The configured user secret is used and no new generated secret is created.
+    """
+    configured_pepper = "c" * 60
+    generated_pepper = "g" * 60
+    state = configured_state(configured_pepper)
+    state = testing.State(
+        leader=True,
+        config=state.config,
+        relations=[testing.PeerRelation("peers")],
+        containers=[testing.Container("app", can_connect=False)],
+        secrets=[
+            *state.secrets,
+            generated_secret(generated_pepper),
+        ],
+    )
+
+    with context(context.on.config_changed(), state) as manager:
+        environment = manager.charm._token_pepper.get_environment()
+        manager.run()
+
+    assert json.loads(environment[API_TOKEN_PEPPERS_ENV]) == {"1": configured_pepper}
+
+
+def test_configured_secret_does_not_generate_app_secret(
+    context: testing.Context[NetboxCharm],
+) -> None:
+    """
+    arrange: A user-owned pepper secret is configured without a generated secret.
+    act: Reconcile the charm as leader.
+    assert: No application-owned pepper secret is created.
+    """
+    new_state = context.run(context.on.config_changed(), configured_state("c" * 60))
+
+    with pytest.raises(KeyError):
+        new_state.get_secret(label=TOKEN_PEPPER_SECRET_LABEL)
+
+
+def test_configured_secret_invalid_blocks_charm(context: testing.Context[NetboxCharm]) -> None:
+    """
+    arrange: A configured user secret has an invalid pepper.
+    act: Reconcile the charm.
+    assert: The unit is blocked with a configuration error.
+    """
+    new_state = context.run(context.on.config_changed(), configured_state("short"))
+
+    assert new_state.unit_status == testing.BlockedStatus(
+        "Invalid API token pepper configuration: "
+        f"{TOKEN_PEPPER_CONFIG_OPTION} secret value must be at least 50 characters"
+    )
+
+
+def test_rotate_action_replaces_pepper(context: testing.Context[NetboxCharm]) -> None:
+    """
+    arrange: A generated pepper secret exists and the container is ready.
+    act: Run the rotate-api-token-pepper action with confirmation.
+    assert: The single pepper value is replaced and the action does not expose it.
     """
     old_pepper = "a" * 60
-    state = make_state(secrets=[stored_secret(old_pepper)])
+    state = make_state(secrets=[generated_secret(old_pepper)], can_connect=True)
 
-    new_state = context.run(context.on.action("rotate-api-token-pepper"), state)
+    new_state = context.run(
+        context.on.action("rotate-api-token-pepper", params={"confirm": True}),
+        state,
+    )
 
-    assert context.action_results == {"status": "success", "pepper-id": "2"}
-    secret = new_state.get_secret(label=TOKEN_PEPPERS_SECRET_LABEL)
-    peppers = parse_peppers(secret.latest_content)
-    assert list(peppers) == [1, 2]
-    assert peppers[1] == old_pepper
-    assert peppers[2] != old_pepper
-    assert len(peppers[2]) >= 50
+    assert context.action_results == {
+        "status": "success",
+        "warning": "Existing v2 API tokens are no longer valid.",
+    }
+    assert context.action_results is not None
+    secret = new_state.get_secret(label=TOKEN_PEPPER_SECRET_LABEL)
+    assert set(secret.latest_content) == {TOKEN_PEPPER_SECRET_KEY}
+    new_pepper = parse_secret_value(secret.latest_content, TOKEN_PEPPER_SECRET_LABEL)
+    assert new_pepper != old_pepper
+    assert len(new_pepper) >= 50
+    assert all(new_pepper not in str(value) for value in context.action_results.values())
+
+
+@pytest.mark.parametrize("params", [None, {"confirm": False}])
+def test_rotate_action_requires_confirmation(
+    context: testing.Context[NetboxCharm], params: dict | None
+) -> None:
+    """
+    arrange: A generated pepper secret exists.
+    act: Run the rotate-api-token-pepper action without confirmation.
+    assert: The action fails without changing the secret.
+    """
+    state = make_state(secrets=[generated_secret("a" * 60)], can_connect=True)
+
+    with pytest.raises(testing.ActionFailed, match="confirm=true"):
+        context.run(context.on.action("rotate-api-token-pepper", params=params), state)
+
+
+def test_rotate_action_requires_single_unit(context: testing.Context[NetboxCharm]) -> None:
+    """
+    arrange: The application has more than one planned unit.
+    act: Run the rotate-api-token-pepper action with confirmation.
+    assert: The action fails before changing the secret.
+    """
+    state = make_state(secrets=[generated_secret("a" * 60)], can_connect=True)
+
+    with (
+        patch.object(ops.Application, "planned_units", return_value=2),
+        pytest.raises(testing.ActionFailed, match="single unit"),
+    ):
+        context.run(
+            context.on.action("rotate-api-token-pepper", params={"confirm": True}),
+            state,
+        )
 
 
 def test_rotate_action_requires_leader(context: testing.Context[NetboxCharm]) -> None:
@@ -156,10 +282,30 @@ def test_rotate_action_requires_leader(context: testing.Context[NetboxCharm]) ->
     act: Run the rotate-api-token-pepper action.
     assert: The action fails without changing the secret.
     """
-    state = make_state(leader=False, secrets=[stored_secret("a" * 60)])
+    state = make_state(
+        leader=False,
+        secrets=[generated_secret("a" * 60)],
+        can_connect=True,
+    )
 
     with pytest.raises(testing.ActionFailed, match="only leader unit"):
-        context.run(context.on.action("rotate-api-token-pepper"), state)
+        context.run(
+            context.on.action("rotate-api-token-pepper", params={"confirm": True}),
+            state,
+        )
+
+
+def test_rotate_action_rejects_configured_secret(context: testing.Context[NetboxCharm]) -> None:
+    """
+    arrange: A user-owned pepper secret is configured.
+    act: Run the rotate-api-token-pepper action.
+    assert: The action fails and instructs the operator to rotate the Juju secret.
+    """
+    with pytest.raises(testing.ActionFailed, match="user-owned secret"):
+        context.run(
+            context.on.action("rotate-api-token-pepper", params={"confirm": True}),
+            configured_state("c" * 60, can_connect=True),
+        )
 
 
 def test_rotate_action_requires_initialized_secret(context: testing.Context[NetboxCharm]) -> None:
@@ -169,22 +315,23 @@ def test_rotate_action_requires_initialized_secret(context: testing.Context[Netb
     assert: The action fails because the charm is still initializing.
     """
     with pytest.raises(testing.ActionFailed, match="still initializing"):
-        context.run(context.on.action("rotate-api-token-pepper"), make_state())
+        context.run(
+            context.on.action("rotate-api-token-pepper", params={"confirm": True}),
+            make_state(can_connect=True),
+        )
 
 
 @pytest.mark.parametrize(
     "content, message",
     [
-        ({}, "empty"),
-        ({"one": "a" * 60}, "not valid"),
-        ({"pepper-one": "a" * 60}, "not an integer"),
-        ({"pepper-0": "a" * 60}, "positive"),
-        ({"pepper-1": "short"}, "at least 50"),
+        ({}, "missing 'value' key"),
+        ({TOKEN_PEPPER_SECRET_KEY: "a" * 60, "other": "b" * 60}, "multiple values"),
+        ({TOKEN_PEPPER_SECRET_KEY: "short"}, "at least 50"),
     ],
 )
-def test_parse_peppers_rejects_invalid_secret(content: dict[str, str], message: str) -> None:
+def test_parse_secret_value_rejects_invalid_secret(content: dict[str, str], message: str) -> None:
     with pytest.raises(ValueError, match=message):
-        parse_peppers(content)
+        parse_secret_value(content, TOKEN_PEPPER_CONFIG_OPTION)
 
 
 def test_generate_pepper_has_minimum_length() -> None:

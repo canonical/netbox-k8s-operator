@@ -1,7 +1,7 @@
 # Copyright 2026 Canonical Ltd.
 # See LICENSE file for licensing details.
 
-"""Manage NetBox API token peppers stored in a Juju application-owned secret."""
+"""Manage the NetBox API token pepper stored in a Juju secret."""
 
 import json
 import secrets
@@ -10,21 +10,12 @@ from collections.abc import Mapping
 import ops
 
 API_TOKEN_PEPPERS_ENV = "DJANGO_API_TOKEN_PEPPERS"
-TOKEN_PEPPERS_SECRET_LABEL = "api-token-peppers"
+TOKEN_PEPPER_SECRET_LABEL = "api-token-pepper"
+TOKEN_PEPPER_CONFIG_OPTION = "api-token-pepper"
+TOKEN_PEPPER_SECRET_KEY = "value"
+PEPPER_READY_PEER_KEY = "api-token-pepper-ready"
 MIN_PEPPER_LENGTH = 50
-PEPPER_SECRET_KEY_PREFIX = "pepper-"
-
-
-def pepper_secret_key(pepper_id: int) -> str:
-    """Return the Juju secret content key for a pepper ID.
-
-    Args:
-        pepper_id: Positive integer pepper ID.
-
-    Returns:
-        A Juju-compliant secret content key.
-    """
-    return f"{PEPPER_SECRET_KEY_PREFIX}{pepper_id}"
+PEPPER_ID = 1
 
 
 def generate_pepper() -> str:
@@ -36,59 +27,69 @@ def generate_pepper() -> str:
     return secrets.token_urlsafe(64)
 
 
-def parse_peppers(content: Mapping[str, str]) -> dict[int, str]:
-    """Parse and validate pepper secret content.
+def parse_secret_value(content: Mapping[str, str], name: str) -> str:
+    """Parse and validate a secret containing a single ``value`` field.
 
     Args:
-        content: Secret content mapping keys like ``pepper-1`` to pepper values.
+        content: Secret content mapping.
+        name: Secret or configuration name used in error messages.
 
     Returns:
-        Pepper IDs mapped to their pepper values.
+        The validated pepper value.
 
     Raises:
-        ValueError: If the content is empty, malformed, or has an invalid pepper.
+        ValueError: If the secret content is malformed or the pepper is invalid.
     """
-    if not content:
-        raise ValueError("API token pepper secret is empty")
-
-    peppers: dict[int, str] = {}
-    for key, pepper in content.items():
-        if not isinstance(key, str) or not key.startswith(PEPPER_SECRET_KEY_PREFIX):
-            raise ValueError(f"API token pepper secret key {key!r} is not valid")
-        try:
-            pepper_id = int(key.removeprefix(PEPPER_SECRET_KEY_PREFIX))
-        except ValueError as exc:
-            raise ValueError(f"API token pepper ID {key!r} is not an integer") from exc
-        if pepper_id < 1:
-            raise ValueError(f"API token pepper ID {pepper_id} must be positive")
-        if not isinstance(pepper, str) or len(pepper) < MIN_PEPPER_LENGTH:
-            raise ValueError(
-                f"API token pepper {pepper_id} must be at least {MIN_PEPPER_LENGTH} characters"
-            )
-        peppers[pepper_id] = pepper
-    return peppers
+    if TOKEN_PEPPER_SECRET_KEY not in content:
+        raise ValueError(f"{name} missing 'value' key in the secret content")
+    if len(content) > 1:
+        raise ValueError(f"{name} secret contains multiple values")
+    pepper = content[TOKEN_PEPPER_SECRET_KEY]
+    if not isinstance(pepper, str) or len(pepper) < MIN_PEPPER_LENGTH:
+        raise ValueError(f"{name} secret value must be at least {MIN_PEPPER_LENGTH} characters")
+    return pepper
 
 
-class TokenPeppers(ops.Object):
-    """Manage NetBox API token peppers as an application-owned Juju secret.
+class TokenPepperStorage(ops.Object):
+    """Manage the NetBox API token pepper.
 
-    The secret is owned by the application and located by a stable label, so all units
-    can read the same peppers without storing a secret identifier in a relation databag.
+    The pepper can be configured by the operator through a user-owned Juju secret
+    referenced by the ``api-token-pepper`` charm configuration option. If it is not
+    configured, the leader creates an application-owned secret in the same format as
+    the application secret key.
     """
 
-    def __init__(self, charm: ops.CharmBase, label: str = TOKEN_PEPPERS_SECRET_LABEL):
-        """Initialize the TokenPeppers storage.
+    def __init__(self, charm: ops.CharmBase, label: str = TOKEN_PEPPER_SECRET_LABEL):
+        """Initialize the TokenPepperStorage.
 
         Args:
-            charm: The charm that owns the secret.
-            label: The Juju secret label used to store and locate the peppers.
+            charm: The charm that uses the pepper.
+            label: The Juju secret label for the charm-generated pepper.
         """
         super().__init__(parent=charm, key=label)
         self._charm = charm
         self._label = label
 
-    def _get_secret(self) -> ops.Secret | None:
-        """Return the application pepper secret if it exists, otherwise None.
+    def _configured_secret_id(self) -> str | None:
+        """Return the configured user-owned secret ID, if any.
+
+        Returns:
+            The configured Juju secret ID, or None when the option is unset.
+        """
+        secret_id = self._charm.config.get(TOKEN_PEPPER_CONFIG_OPTION)
+        return str(secret_id) if secret_id else None
+
+    @property
+    def uses_configured_secret(self) -> bool:
+        """Return whether a user-owned pepper secret is configured.
+
+        Returns:
+            True if the configuration option references a secret.
+        """
+        return self._configured_secret_id() is not None
+
+    def _get_generated_secret(self) -> ops.Secret | None:
+        """Return the charm-generated pepper secret if it exists.
 
         Returns:
             The application secret, or None if it has not been created yet.
@@ -99,75 +100,82 @@ class TokenPeppers(ops.Object):
             return None
 
     def initialize(self) -> None:
-        """Create the pepper secret with pepper ID 1 if it does not exist.
+        """Create the charm-generated pepper secret if it does not exist.
 
-        Only the leader unit creates the secret. The operation is idempotent.
+        Only the leader unit creates the secret, and only when no user-owned pepper
+        secret is configured. The operation is idempotent.
         """
         if not self._charm.unit.is_leader():
             return
-        if self._get_secret() is not None:
+        if self.uses_configured_secret:
             return
-        self._charm.app.add_secret({pepper_secret_key(1): generate_pepper()}, label=self._label)
+        if self._get_generated_secret() is not None:
+            return
+        self._charm.app.add_secret({TOKEN_PEPPER_SECRET_KEY: generate_pepper()}, label=self._label)
 
     @property
     def is_ready(self) -> bool:
         """Return whether the pepper secret is available.
 
         Returns:
-            True if the pepper secret exists and can be read, False otherwise.
+            True if a configured user secret or generated secret exists.
         """
-        return self._get_secret() is not None
+        if self.uses_configured_secret:
+            return True
+        return self._get_generated_secret() is not None
 
-    def get_peppers(self) -> dict[int, str]:
-        """Return the configured pepper IDs and values.
+    def get_pepper(self) -> str:
+        """Return the configured API token pepper.
 
         Returns:
-            Pepper IDs mapped to their pepper values.
+            The current pepper value.
 
         Raises:
-            RuntimeError: If the pepper secret has not been created yet.
+            RuntimeError: If the charm-generated secret has not been created yet.
+            ValueError: If configured or generated secret content is invalid.
         """
-        secret = self._get_secret()
+        secret_id = self._configured_secret_id()
+        if secret_id is not None:
+            secret = self._charm.model.get_secret(id=secret_id)
+            return parse_secret_value(secret.get_content(refresh=True), TOKEN_PEPPER_CONFIG_OPTION)
+
+        secret = self._get_generated_secret()
         if secret is None:
             raise RuntimeError("API token pepper secret is not initialized")
-        return parse_peppers(secret.get_content(refresh=True))
+        return parse_secret_value(secret.get_content(refresh=True), TOKEN_PEPPER_SECRET_LABEL)
 
     def get_environment(self) -> dict[str, str]:
-        """Return the workload environment containing the configured peppers.
+        """Return the workload environment containing the configured pepper.
 
         Returns:
             Environment variable mapping for the workload.
 
         Raises:
             RuntimeError: If the pepper secret has not been created yet.
+            ValueError: If configured or generated secret content is invalid.
         """
-        peppers = self.get_peppers()
+        pepper = self.get_pepper()
         return {
-            API_TOKEN_PEPPERS_ENV: json.dumps(
-                {str(pepper_id): pepper for pepper_id, pepper in sorted(peppers.items())}
-            )
+            API_TOKEN_PEPPERS_ENV: json.dumps({str(PEPPER_ID): pepper}),
         }
 
-    def rotate(self) -> int:
-        """Add a new pepper with the next highest ID while keeping existing peppers.
+    def rotate(self) -> None:
+        """Replace the generated pepper value.
 
-        Existing tokens remain valid because NetBox keeps their pepper ID. New tokens
-        use the highest pepper ID.
-
-        Returns:
-            The ID of the newly added pepper.
+        Existing v2 API tokens become invalid because the pepper ID is reused with a
+        new value.
 
         Raises:
-            RuntimeError: If the pepper secret has not been created yet.
+            RuntimeError: If the charm-generated secret has not been created yet.
+            ValueError: If a user-owned pepper secret is configured.
         """
-        secret = self._get_secret()
+        if self.uses_configured_secret:
+            raise ValueError(
+                f"{TOKEN_PEPPER_CONFIG_OPTION} is configured from a user-owned secret; "
+                "rotate that Juju secret instead"
+            )
+        secret = self._get_generated_secret()
         if secret is None:
             raise RuntimeError("API token pepper secret is not initialized")
-        peppers = parse_peppers(secret.get_content(refresh=True))
-        new_id = max(peppers) + 1
-        updated = {
-            pepper_secret_key(pepper_id): pepper for pepper_id, pepper in sorted(peppers.items())
-        }
-        updated[pepper_secret_key(new_id)] = generate_pepper()
-        secret.set_content(updated)
-        return new_id
+        parse_secret_value(secret.get_content(refresh=True), TOKEN_PEPPER_SECRET_LABEL)
+        secret.set_content({TOKEN_PEPPER_SECRET_KEY: generate_pepper()})

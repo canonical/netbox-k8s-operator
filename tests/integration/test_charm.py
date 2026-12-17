@@ -79,9 +79,9 @@ def test_netbox_rq_worker_running(juju: jubilant.Juju, netbox_app: App) -> None:
 def test_netbox_v2_token_and_pepper_rotation(juju: jubilant.Juju, netbox_app: App) -> None:
     """
     arrange: Build and deploy the NetBox charm.
-    act: Create v2 tokens, rotate the API token pepper, and check existing tokens.
-    assert: NetBox receives the pepper environment variables, creates v2 tokens, and
-        keeps existing tokens valid after pepper rotation while new tokens use the new pepper.
+    act: Create a v2 token, rotate the API token pepper, and check old and new tokens.
+    assert: NetBox receives the pepper environment variable, creates v2 tokens, and
+        invalidates existing v2 tokens after destructive pepper rotation while new tokens work.
     """
     status = juju.status()
     unit = status.apps[netbox_app.name].units[netbox_app.name + "/0"]
@@ -94,6 +94,7 @@ def test_netbox_v2_token_and_pepper_rotation(juju: jubilant.Juju, netbox_app: Ap
     peppers = json.loads(environment["DJANGO_API_TOKEN_PEPPERS"])
     assert list(peppers) == ["1"]
     assert len(peppers["1"]) >= 50
+    first_pepper = peppers["1"]
 
     username, password = create_admin_user(juju, netbox_app)
     first_res = provision_token(base_url, username, password, 2)
@@ -115,9 +116,16 @@ def test_netbox_v2_token_and_pepper_rotation(juju: jubilant.Juju, netbox_app: Ap
     assert res.status_code == 200
     assert res.json()["pepper_id"] == 1
 
-    task = juju.run(f"{netbox_app.name}/leader", "rotate-api-token-pepper")
+    task = juju.run(
+        f"{netbox_app.name}/leader",
+        "rotate-api-token-pepper",
+        {"confirm": True},
+    )
     assert task.status == "completed"
-    assert task.results == {"status": "success", "pepper-id": "2"}
+    assert task.results == {
+        "status": "success",
+        "warning": "Existing v2 API tokens are no longer valid.",
+    }
     juju.wait(jubilant.all_active, timeout=10 * 60)
 
     plan = yaml.safe_load(
@@ -125,16 +133,15 @@ def test_netbox_v2_token_and_pepper_rotation(juju: jubilant.Juju, netbox_app: Ap
     )
     environment = plan["services"]["django"]["environment"]
     peppers = json.loads(environment["DJANGO_API_TOKEN_PEPPERS"])
-    assert list(peppers) == ["1", "2"]
-    assert peppers["1"] != peppers["2"]
+    assert list(peppers) == ["1"]
+    assert peppers["1"] != first_pepper
 
     res = requests.get(
         f"{base_url}/api/users/tokens/{first_token['id']}/",
         headers=first_headers,
         timeout=20,
     )
-    assert res.status_code == 200
-    assert res.json()["pepper_id"] == 1
+    assert res.status_code in (401, 403)
 
     second_res = provision_token(base_url, username, password, 2)
     assert second_res.status_code == 201, (
@@ -148,7 +155,7 @@ def test_netbox_v2_token_and_pepper_rotation(juju: jubilant.Juju, netbox_app: Ap
         timeout=20,
     )
     assert res.status_code == 200
-    assert res.json()["pepper_id"] == 2
+    assert res.json()["pepper_id"] == 1
 
 
 @pytest.mark.usefixtures("netbox_app")
