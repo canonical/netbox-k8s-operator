@@ -272,27 +272,68 @@ def test_configured_secret_does_not_generate_app_secret(
     assert PEPPER_NOTIFICATION_PEER_KEY not in peers.local_app_data
 
 
-def test_configured_secret_removes_superseded_generated_secret(
+def test_configured_secret_retains_superseded_generated_secret(
     context: testing.Context[NetboxCharm],
 ) -> None:
     """
     arrange: A generated pepper secret and a configured user secret both exist.
     act: Reconcile the charm with the configured secret enabled.
-    assert: The superseded generated secret is removed so it cannot be reused.
+    assert: The configured secret is used, and the superseded generated secret is
+        kept untouched rather than deleted.
     """
+    generated_pepper = "a" * 60
     state = configured_state("c" * 60)
     state = testing.State(
         leader=True,
         config=state.config,
         relations=[testing.PeerRelation("peers")],
         containers=[testing.Container("app", can_connect=False)],
-        secrets=[*state.secrets, generated_secret("a" * 60)],
+        secrets=[*state.secrets, generated_secret(generated_pepper)],
     )
 
     new_state = context.run(context.on.config_changed(), state)
 
-    with pytest.raises(KeyError):
-        new_state.get_secret(label=TOKEN_PEPPER_SECRET_LABEL)
+    secret = new_state.get_secret(label=TOKEN_PEPPER_SECRET_LABEL)
+    assert parse_secret_value(secret.tracked_content, TOKEN_PEPPER_SECRET_LABEL) == (
+        generated_pepper
+    )
+
+
+def test_unsetting_configured_secret_reactivates_retained_generated_pepper(
+    context: testing.Context[NetboxCharm],
+) -> None:
+    """
+    arrange: A generated pepper secret exists from before a user-owned secret was
+        configured, then the configuration option is unset again.
+    act: Reconcile the charm without the configuration option.
+    assert: The charm uses the retained generated pepper again, rather than
+        generating a fresh one, matching the documented behavior.
+    """
+    generated_pepper = "a" * 60
+    configured = configured_state("c" * 60)
+    with_both_secrets = testing.State(
+        leader=True,
+        config=configured.config,
+        relations=[testing.PeerRelation("peers")],
+        containers=[testing.Container("app", can_connect=False)],
+        secrets=[*configured.secrets, generated_secret(generated_pepper)],
+    )
+    state_with_configured_secret = context.run(context.on.config_changed(), with_both_secrets)
+
+    unset_state = testing.State(
+        leader=True,
+        config={},
+        relations=state_with_configured_secret.relations,
+        containers=state_with_configured_secret.containers,
+        secrets=state_with_configured_secret.secrets,
+    )
+
+    final_state = context.run(context.on.config_changed(), unset_state)
+
+    secret = final_state.get_secret(label=TOKEN_PEPPER_SECRET_LABEL)
+    assert parse_secret_value(secret.tracked_content, TOKEN_PEPPER_SECRET_LABEL) == (
+        generated_pepper
+    )
 
 
 def test_configured_secret_invalid_blocks_charm(context: testing.Context[NetboxCharm]) -> None:
@@ -462,53 +503,6 @@ def test_generate_pepper_has_minimum_length() -> None:
     pepper = generate_pepper()
     assert len(pepper) >= 50
     assert generate_pepper() != pepper
-
-
-def test_secret_remove_prunes_old_pepper_revision_after_rotation(
-    context: testing.Context[NetboxCharm],
-) -> None:
-    """
-    arrange: Rotate the pepper, then let a later hook track the new revision (a fresh
-        TokenPepperStorage no longer has the in-hook cache from rotate()).
-    act: Emit the secret-remove event Juju sends for the now-superseded revision.
-    assert: The old revision is pruned without error.
-    """
-    old_pepper = "a" * 60
-    secret = generated_secret(old_pepper)
-    state = make_state(secrets=[secret], can_connect=True)
-
-    rotated_state = context.run(
-        context.on.action("rotate-api-token-pepper", params={"confirm": True}), state
-    )
-    # config_changed triggers a full _reconcile(), which calls is_ready() and reads
-    # the pepper back from a freshly constructed (uncached) TokenPepperStorage.
-    tracked_state = context.run(context.on.config_changed(), rotated_state)
-    tracked_secret = tracked_state.get_secret(label=TOKEN_PEPPER_SECRET_LABEL)
-
-    context.run(context.on.secret_remove(tracked_secret, revision=1), tracked_state)
-
-
-def test_owns_secret_identifies_the_pepper_secret(
-    context: testing.Context[NetboxCharm],
-) -> None:
-    """
-    arrange: The generated pepper secret and an unrelated application secret exist.
-    act: Check which secrets `owns_secret` recognizes.
-    assert: Only the pepper secret is recognized. The ``_on_secret_remove`` handler
-        uses this check before pruning old revisions with `event.remove_revision()`.
-    """
-    pepper_secret = generated_secret("a" * 60)
-    other_secret = testing.Secret(
-        label="app-secret-key", owner="app", tracked_content={"value": "s" * 60}
-    )
-    state = make_state(secrets=[pepper_secret, other_secret])
-
-    with context(context.on.update_status(), state) as manager:
-        pepper = manager.charm.model.get_secret(label=TOKEN_PEPPER_SECRET_LABEL)
-        other = manager.charm.model.get_secret(label="app-secret-key")
-
-        assert manager.charm._token_pepper.owns_secret(pepper)
-        assert not manager.charm._token_pepper.owns_secret(other)
 
 
 def test_rotate_secret_key_action_does_not_crash_without_pepper(

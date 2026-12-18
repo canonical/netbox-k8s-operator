@@ -26,8 +26,9 @@ updated user secret independently during reconciliation, so wait until all units
 `active` before issuing replacement tokens.
 
 ```{warning}
-Unsetting `api-token-pepper` after it was configured has the same effect as this
-action: the charm generates a brand new pepper and every existing v2 API token
-becomes invalid, with no confirmation step. Before unsetting the option, make sure
-that is what you want.
+If a charm-generated pepper already existed before `api-token-pepper` was
+configured, it is kept, not deleted, while the option is set. Unsetting the option
+later makes the charm use that earlier pepper again, with no confirmation step,
+which reactivates any v2 API token created with it. Run this action right after
+unsetting the option if you do not want that to happen.
 ```

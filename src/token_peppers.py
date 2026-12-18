@@ -116,47 +116,24 @@ class TokenPepperStorage(ops.Object):
         except ops.SecretNotFoundError:
             return None
 
-    def _get_configured_secret(self, secret_id: str) -> ops.Secret:
-        """Return the configured user-owned secret.
-
-        Args:
-            secret_id: The configured Juju secret ID.
-
-        Returns:
-            The user-owned secret.
-
-        Raises:
-            InvalidPepperError: If the secret cannot be accessed, for example because
-                it has not been granted to the application.
-        """
-        try:
-            return self._charm.model.get_secret(id=secret_id)
-        except ops.ModelError as exc:
-            raise InvalidPepperError(
-                f"unable to access {TOKEN_PEPPER_CONFIG_OPTION} secret: {exc}"
-            ) from exc
-
     def initialize(self) -> bool:
         """Create the charm-generated pepper secret if it does not exist.
 
-        Only the leader unit creates the secret. When a user-owned pepper secret is
-        configured, the configured secret must be valid before the generated one (if
-        any) is removed, so a bad configuration never discards a working pepper.
+        Only the leader unit creates the secret, and only when no user-owned pepper
+        secret is configured. If a generated secret already exists, it is kept as-is
+        while a user-owned secret is configured: see `get_pepper()`.
 
         Returns:
             True if a new generated secret was created, False otherwise.
 
         Raises:
             InvalidPepperError: If a configured secret is set but invalid or
-                inaccessible. The generated secret, if any, is left untouched.
+                inaccessible. Nothing is changed in that case.
         """
         if not self._charm.unit.is_leader():
             return False
         if self.uses_configured_secret:
-            self.get_pepper()  # Validate before removing the generated secret.
-            secret = self._get_generated_secret()
-            if secret is not None:
-                secret.remove_all_revisions()
+            self.get_pepper()  # Validate; an invalid configuration blocks the charm.
             return False
         if self._get_generated_secret() is not None:
             return False
@@ -165,6 +142,13 @@ class TokenPepperStorage(ops.Object):
 
     def get_pepper(self) -> str:
         """Return the configured API token pepper.
+
+        A configured user-owned secret always takes precedence over the generated
+        one. If a generated secret already existed when a user-owned secret was
+        configured, it is kept, not deleted: unsetting `api-token-pepper` later makes
+        the charm use that retained pepper again, which can reactivate v2 API tokens
+        created with it. Rotate the pepper after unsetting the option if that is not
+        wanted.
 
         Returns:
             The current pepper value.
@@ -179,7 +163,7 @@ class TokenPepperStorage(ops.Object):
 
         secret_id = self._configured_secret_id()
         if secret_id is not None:
-            secret = self._get_configured_secret(secret_id)
+            secret = self._charm.model.get_secret(id=secret_id)
             return parse_secret_value(secret.get_content(refresh=True), TOKEN_PEPPER_CONFIG_OPTION)
 
         secret = self._get_generated_secret()
@@ -213,14 +197,3 @@ class TokenPepperStorage(ops.Object):
         secret.set_content({TOKEN_PEPPER_SECRET_KEY: new_pepper})
         self._cached_pepper = new_pepper
         return new_pepper
-
-    def owns_secret(self, secret: ops.Secret) -> bool:
-        """Return whether the given secret is the charm-generated pepper secret.
-
-        Args:
-            secret: A secret received through a Juju secret event.
-
-        Returns:
-            True if the secret is the charm-generated pepper secret.
-        """
-        return secret.label == self._label

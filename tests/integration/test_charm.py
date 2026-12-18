@@ -3,7 +3,6 @@
 
 """Integration tests for the NetBox charm."""
 
-import json
 import logging
 import secrets
 import string

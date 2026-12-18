@@ -4,7 +4,6 @@
 
 """NetBox charm entrypoint."""
 
-import logging
 import secrets
 import typing
 from collections.abc import Generator, Mapping
@@ -24,8 +23,6 @@ from token_peppers import (
     TokenPepperStorage,
     parse_secret_value,
 )
-
-logger = logging.getLogger(__name__)
 
 
 class NetboxDjangoConfig(DjangoConfig):
@@ -73,7 +70,6 @@ class NetboxCharm(paas_charm.django.Charm):
             self.on.rotate_api_token_pepper_action,
             self._on_rotate_api_token_pepper_action,
         )
-        self.framework.observe(self.on.secret_remove, self._on_secret_remove)
 
     def _notify_pepper_changed(self) -> None:
         """Publish a non-sensitive peer change notification.
@@ -177,15 +173,6 @@ class NetboxCharm(paas_charm.django.Charm):
             }
         )
         self._reconcile()
-
-    def _on_secret_remove(self, event: ops.SecretRemoveEvent) -> None:
-        """Remove old pepper secret revisions once Juju no longer needs them.
-
-        Args:
-            event: The secret-remove event.
-        """
-        if self._token_pepper.owns_secret(event.secret):
-            event.remove_revision()
 
     def _missing_custom_relations(self) -> Generator[str, None, None]:
         """Report Valkey, the default cache, when no cache integration is present.

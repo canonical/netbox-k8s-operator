@@ -104,9 +104,12 @@ config:
         token pepper (at least 50 characters). Create it with
         `juju add-secret api-token-pepper value=<pepper> && juju grant-secret
         api-token-pepper <app>` and configure the secret ID. If unset, the charm
-        generates and manages an application-owned pepper secret. Unsetting this
-        option after it was configured generates a new application-owned pepper and
-        invalidates every existing v2 API token, the same as rotate-api-token-pepper.
+        generates and manages an application-owned pepper secret. If a
+        charm-generated pepper already existed before this option was set, it is
+        kept, not deleted: unsetting the option later makes the charm use that
+        earlier pepper again, which reactivates any v2 API token created with it.
+        Run the rotate-api-token-pepper action after unsetting the option if that is
+        not wanted.
 
 parts:
   cryptography-build-deps:
