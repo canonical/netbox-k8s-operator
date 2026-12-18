@@ -17,9 +17,17 @@ juju run netbox-k8s/leader rotate-api-token-pepper confirm=true
 
 In a multi-unit deployment, units adopt the new pepper as each unit is reconciled and
 restarted. Wait until all NetBox units are `active` before issuing replacement v2 API
-tokens; tokens issued during the rollout may fail on units that have not restarted yet.
+tokens; tokens issued while the roll-out is in progress may fail on units that have not
+restarted yet.
 
 The action cannot modify a pepper supplied through the `api-token-pepper` configuration
 option. To rotate a user-owned pepper, update that Juju secret instead. Units adopt the
 updated user secret independently during reconciliation, so wait until all units are
 `active` before issuing replacement tokens.
+
+```{warning}
+Unsetting `api-token-pepper` after it was configured has the same effect as this
+action: the charm generates a brand new pepper and every existing v2 API token
+becomes invalid, with no confirmation step. Before unsetting the option, make sure
+that is what you want.
+```

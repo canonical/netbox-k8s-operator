@@ -38,6 +38,7 @@ actions:
     params:
       confirm:
         type: boolean
+        default: false
         description: Confirm that all existing v2 API tokens will become invalid.
 
 charm-libs:
@@ -103,7 +104,9 @@ config:
         token pepper (at least 50 characters). Create it with
         `juju add-secret api-token-pepper value=<pepper> && juju grant-secret
         api-token-pepper <app>` and configure the secret ID. If unset, the charm
-        generates and manages an application-owned pepper secret.
+        generates and manages an application-owned pepper secret. Unsetting this
+        option after it was configured generates a new application-owned pepper and
+        invalidates every existing v2 API token, the same as rotate-api-token-pepper.
 
 parts:
   cryptography-build-deps:

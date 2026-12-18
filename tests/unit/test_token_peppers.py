@@ -110,6 +110,21 @@ def test_leader_initializes_pepper_secret(context: testing.Context[NetboxCharm])
     assert pepper not in notification
 
 
+def test_storage_initialize_is_a_noop_for_non_leaders(
+    context: testing.Context[NetboxCharm],
+) -> None:
+    """
+    arrange: A non-leader unit, with no pepper secret yet.
+    act: Call TokenPepperStorage.initialize() directly.
+    assert: It returns False and creates nothing, regardless of the charm-level
+        leadership gate already covered by test_non_leader_waits_for_pepper_secret.
+    """
+    state = make_state(leader=False)
+
+    with context(context.on.update_status(), state) as manager:
+        assert manager.charm._token_pepper.initialize() is False
+
+
 def test_non_leader_waits_for_pepper_secret(context: testing.Context[NetboxCharm]) -> None:
     """
     arrange: Deploy a non-leader unit before the leader creates the pepper secret.
@@ -294,6 +309,34 @@ def test_configured_secret_invalid_blocks_charm(context: testing.Context[NetboxC
     )
 
 
+def test_invalid_configured_secret_keeps_working_generated_pepper(
+    context: testing.Context[NetboxCharm],
+) -> None:
+    """
+    arrange: A working generated pepper secret exists. An invalid secret is configured.
+    act: Reconcile the charm.
+    assert: The unit is blocked, and the generated secret is NOT removed, so existing
+        v2 API tokens keep working if the configuration option is reverted.
+    """
+    state = configured_state("short")
+    state = testing.State(
+        leader=True,
+        config=state.config,
+        relations=[testing.PeerRelation("peers")],
+        containers=[testing.Container("app", can_connect=False)],
+        secrets=[*state.secrets, generated_secret("a" * 60)],
+    )
+
+    new_state = context.run(context.on.config_changed(), state)
+
+    assert new_state.unit_status == testing.BlockedStatus(
+        "Invalid API token pepper configuration: "
+        f"{TOKEN_PEPPER_CONFIG_OPTION} secret value must be at least 50 characters"
+    )
+    secret = new_state.get_secret(label=TOKEN_PEPPER_SECRET_LABEL)
+    assert parse_secret_value(secret.tracked_content, TOKEN_PEPPER_SECRET_LABEL) == "a" * 60
+
+
 def test_rotate_action_replaces_pepper(context: testing.Context[NetboxCharm]) -> None:
     """
     arrange: A generated pepper secret exists and the container is ready.
@@ -323,6 +366,23 @@ def test_rotate_action_replaces_pepper(context: testing.Context[NetboxCharm]) ->
     notification = peers.local_app_data[PEPPER_NOTIFICATION_PEER_KEY]
     assert notification
     assert new_pepper not in notification
+
+
+def test_rotate_returns_new_pepper_immediately(context: testing.Context[NetboxCharm]) -> None:
+    """
+    arrange: A generated pepper secret exists.
+    act: Rotate the pepper and immediately read it back in the same hook.
+    assert: The new value is returned without relying on re-reading the secret, since
+        a secret owner cannot assume it can read back its own just-written content.
+    """
+    old_pepper = "a" * 60
+    state = make_state(secrets=[generated_secret(old_pepper)], can_connect=True)
+
+    with context(context.on.update_status(), state) as manager:
+        new_pepper = manager.charm._token_pepper.rotate()
+        assert manager.charm._token_pepper.get_pepper() == new_pepper
+
+    assert new_pepper != old_pepper
 
 
 @pytest.mark.parametrize("params", [None, {"confirm": False}])
@@ -402,3 +462,65 @@ def test_generate_pepper_has_minimum_length() -> None:
     pepper = generate_pepper()
     assert len(pepper) >= 50
     assert generate_pepper() != pepper
+
+
+def test_secret_remove_prunes_old_pepper_revision_after_rotation(
+    context: testing.Context[NetboxCharm],
+) -> None:
+    """
+    arrange: Rotate the pepper, then let a later hook track the new revision (a fresh
+        TokenPepperStorage no longer has the in-hook cache from rotate()).
+    act: Emit the secret-remove event Juju sends for the now-superseded revision.
+    assert: The old revision is pruned without error.
+    """
+    old_pepper = "a" * 60
+    secret = generated_secret(old_pepper)
+    state = make_state(secrets=[secret], can_connect=True)
+
+    rotated_state = context.run(
+        context.on.action("rotate-api-token-pepper", params={"confirm": True}), state
+    )
+    # config_changed triggers a full _reconcile(), which calls is_ready() and reads
+    # the pepper back from a freshly constructed (uncached) TokenPepperStorage.
+    tracked_state = context.run(context.on.config_changed(), rotated_state)
+    tracked_secret = tracked_state.get_secret(label=TOKEN_PEPPER_SECRET_LABEL)
+
+    context.run(context.on.secret_remove(tracked_secret, revision=1), tracked_state)
+
+
+def test_owns_secret_identifies_the_pepper_secret(
+    context: testing.Context[NetboxCharm],
+) -> None:
+    """
+    arrange: The generated pepper secret and an unrelated application secret exist.
+    act: Check which secrets `owns_secret` recognizes.
+    assert: Only the pepper secret is recognized. The ``_on_secret_remove`` handler
+        uses this check before pruning old revisions with `event.remove_revision()`.
+    """
+    pepper_secret = generated_secret("a" * 60)
+    other_secret = testing.Secret(
+        label="app-secret-key", owner="app", tracked_content={"value": "s" * 60}
+    )
+    state = make_state(secrets=[pepper_secret, other_secret])
+
+    with context(context.on.update_status(), state) as manager:
+        pepper = manager.charm.model.get_secret(label=TOKEN_PEPPER_SECRET_LABEL)
+        other = manager.charm.model.get_secret(label="app-secret-key")
+
+        assert manager.charm._token_pepper.owns_secret(pepper)
+        assert not manager.charm._token_pepper.owns_secret(other)
+
+
+def test_rotate_secret_key_action_does_not_crash_without_pepper(
+    context: testing.Context[NetboxCharm],
+) -> None:
+    """
+    arrange: No API token pepper secret exists yet.
+    act: Run the unrelated paas-charm rotate-secret-key action.
+    assert: The charm fails the action cleanly instead of crashing, because
+        get_framework_config() no longer raises when the pepper is not ready.
+    """
+    state = make_state(can_connect=True)
+
+    with pytest.raises(testing.ActionFailed, match="still initializing"):
+        context.run(context.on.action("rotate-secret-key"), state)
