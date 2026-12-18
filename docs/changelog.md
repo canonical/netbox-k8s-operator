@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+* Generate and manage the NetBox API token pepper in a Juju secret so v2 API tokens can
+  be created. Operators can configure a user-owned pepper secret with the
+  `api-token-pepper` option, and replace the charm-generated pepper with the
+  `rotate-api-token-pepper` action.
 * Breaking: update NetBox to 4.7.5, which requires PostgreSQL 15 or later. PostgreSQL 14 is no
   longer supported, and the charm doesn't check the version. Migrate your data to
   PostgreSQL 15 or later before upgrading. See [Upgrade to NetBox 4.7](how-to/upgrade-to-netbox-4.7.md).

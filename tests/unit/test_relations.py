@@ -43,18 +43,16 @@ def context(tmp_path: Path) -> Iterator[testing.Context[NetboxCharm]]:
         ingress={"interface": "ingress", "limit": 1},
         logging={"interface": "loki_push_api"},
     )
+    manifest["actions"] = {
+        **manifest.get("actions", {}),
+        "rotate-secret-key": {},
+        "create-superuser": {
+            "params": {"username": {"type": "string"}, "email": {"type": "string"}}
+        },
+    }
     # The COS directory is built under the charm directory, which does not exist in a unit test.
     with patch.object(NetboxCharm, "build_cos_dir", return_value=tmp_path):
-        yield testing.Context(
-            NetboxCharm,
-            meta=manifest,
-            actions={
-                "rotate-secret-key": {},
-                "create-superuser": {
-                    "params": {"username": {"type": "string"}, "email": {"type": "string"}}
-                },
-            },
-        )
+        yield testing.Context(NetboxCharm, meta=manifest)
 
 
 def make_state(

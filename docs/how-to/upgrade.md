@@ -12,6 +12,17 @@ PostgreSQL before refreshing the charm. See
 version, so check it yourself before upgrading.
 ```
 
+```{warning}
+Like the application secret key, the NetBox API token pepper is stored in an
+application-owned Juju secret. That secret is discarded if you remove and redeploy
+the application. Before removing NetBox, either configure the `api-token-pepper`
+option with a user-owned Juju secret, or reveal the generated `api-token-pepper`
+secret and securely save its `value` field. After redeploying, grant that secret to
+the new application or create and configure a user-owned secret with the saved
+value before integrating the existing database. Without the same pepper, existing
+v2 API tokens stop working.
+```
+
 NetBox supports direct upgrades to any newer release with one exception: major version upgrades. You must be on the latest minor release of your current version before upgrading to the next major version.
 
 ## Upgrading to NetBox 4.7

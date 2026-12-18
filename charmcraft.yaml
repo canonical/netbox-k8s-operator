@@ -32,6 +32,15 @@ links:
 extensions:
   - django-framework
 
+actions:
+  rotate-api-token-pepper:
+    description: Replace the charm-generated API token pepper. This invalidates all existing v2 API tokens and requires confirmation.
+    params:
+      confirm:
+        type: boolean
+        default: false
+        description: Confirm that all existing v2 API tokens will become invalid.
+
 charm-libs:
   - lib: redis_k8s.redis
     version: '0'
@@ -88,6 +97,19 @@ config:
       type: string
       description: Comma-separated OIDC groups whose members receive NetBox staff access.
       default: ""
+    api-token-pepper:
+      type: secret
+      description: >-
+        User-owned Juju secret containing a single "value" key with the NetBox API
+        token pepper (at least 50 characters). Create it with
+        `juju add-secret api-token-pepper value=<pepper> && juju grant-secret
+        api-token-pepper <app>` and configure the secret ID. If unset, the charm
+        generates and manages an application-owned pepper secret. If a
+        charm-generated pepper already existed before this option was set, it is
+        kept, not deleted: unsetting the option later makes the charm use that
+        earlier pepper again, which reactivates any v2 API token created with it.
+        Run the rotate-api-token-pepper action after unsetting the option if that is
+        not wanted.
 
 parts:
   cryptography-build-deps:

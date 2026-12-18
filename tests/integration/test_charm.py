@@ -10,9 +10,16 @@ import string
 import jubilant
 import pytest
 import requests
+import yaml
 from tenacity import retry, stop_after_delay, wait_fixed
 
-from tests.integration.helpers import get_new_admin_token
+from tests.integration.helpers import (
+    create_admin_user,
+    get_new_admin_token,
+    provision_token,
+    v2_auth_header,
+    v2_auth_headers,
+)
 from tests.integration.types import App
 
 logger = logging.getLogger(__name__)
@@ -65,6 +72,85 @@ def test_netbox_rq_worker_running(juju: jubilant.Juju, netbox_app: App) -> None:
         )
         assert res.status_code == 200
         assert res.json()["rq-workers-running"] == 1
+
+
+@pytest.mark.usefixtures("netbox_app")
+def test_netbox_v2_token_and_pepper_rotation(juju: jubilant.Juju, netbox_app: App) -> None:
+    """
+    arrange: Build and deploy the NetBox charm.
+    act: Create a v2 token, rotate the API token pepper, and check old and new tokens.
+    assert: NetBox receives the pepper environment variable, creates v2 tokens, and
+        invalidates existing v2 tokens after destructive pepper rotation while new tokens work.
+    """
+    status = juju.status()
+    unit = status.apps[netbox_app.name].units[netbox_app.name + "/0"]
+    base_url = f"http://{unit.address}:8000"
+
+    plan = yaml.safe_load(
+        juju.ssh(f"{netbox_app.name}/0", "/charm/bin/pebble plan", container="app")
+    )
+    environment = plan["services"]["django"]["environment"]
+    first_pepper = environment["DJANGO_API_TOKEN_PEPPER"]
+    assert len(first_pepper) >= 50
+
+    username, password = create_admin_user(juju, netbox_app)
+    first_res = provision_token(base_url, username, password, 2)
+    assert first_res.status_code == 201, f"Token provisioning failed: HTTP {first_res.status_code}"
+    first_token = first_res.json()
+    first_headers = v2_auth_headers(v2_auth_header(first_token))
+
+    res = requests.get(
+        f"{base_url}/api/users/tokens/",
+        headers=first_headers,
+        timeout=20,
+    )
+    assert res.status_code == 200
+    res = requests.get(
+        f"{base_url}/api/users/tokens/{first_token['id']}/",
+        headers=first_headers,
+        timeout=20,
+    )
+    assert res.status_code == 200
+    assert res.json()["pepper_id"] == 1
+
+    task = juju.run(
+        f"{netbox_app.name}/leader",
+        "rotate-api-token-pepper",
+        {"confirm": True},
+    )
+    assert task.status == "completed"
+    assert task.results == {
+        "status": "success",
+        "warning": "Existing v2 API tokens are no longer valid.",
+    }
+    juju.wait(jubilant.all_active, timeout=10 * 60)
+
+    plan = yaml.safe_load(
+        juju.ssh(f"{netbox_app.name}/0", "/charm/bin/pebble plan", container="app")
+    )
+    environment = plan["services"]["django"]["environment"]
+    assert environment["DJANGO_API_TOKEN_PEPPER"] != first_pepper
+
+    res = requests.get(
+        f"{base_url}/api/users/tokens/{first_token['id']}/",
+        headers=first_headers,
+        timeout=20,
+    )
+    assert res.status_code in (401, 403)
+
+    second_res = provision_token(base_url, username, password, 2)
+    assert second_res.status_code == 201, (
+        f"Token provisioning failed: HTTP {second_res.status_code}"
+    )
+    second_token = second_res.json()
+    second_headers = v2_auth_headers(v2_auth_header(second_token))
+    res = requests.get(
+        f"{base_url}/api/users/tokens/{second_token['id']}/",
+        headers=second_headers,
+        timeout=20,
+    )
+    assert res.status_code == 200
+    assert res.json()["pepper_id"] == 1
 
 
 @pytest.mark.usefixtures("netbox_app")

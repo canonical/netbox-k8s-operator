@@ -15,6 +15,76 @@ import yaml
 from tests.integration.types import App
 
 
+def create_admin_user(juju: jubilant.Juju, netbox_app: App) -> tuple[str, str]:
+    """Create a NetBox superuser.
+
+    Args:
+        juju: Juju instance.
+        netbox_app: NetBox app.
+
+    Returns:
+        The new superuser username and password.
+    """
+    username = "".join((secrets.choice(string.ascii_letters) for i in range(8)))
+    action_create_user = juju.run(
+        f"{netbox_app.name}/0",
+        "create-superuser",
+        {"username": username, "email": "admin@example.com"},
+    )
+    assert action_create_user.status == "completed"
+    return username, action_create_user.results["password"]
+
+
+def provision_token(
+    base_url: str, username: str, password: str, version: int
+) -> requests.Response:
+    """Provision a NetBox API token through the provisioning API.
+
+    Args:
+        base_url: NetBox base URL.
+        username: Username of the token owner.
+        password: Password of the token owner.
+        version: Token version to create.
+
+    Returns:
+        The provisioning API response.
+    """
+    return requests.post(
+        f"{base_url}/api/users/tokens/provision/",
+        json={"username": username, "password": password, "version": version},
+        timeout=5,
+        headers={"Accept": "application/json", "Content-Type": "application/json"},
+    )
+
+
+def v2_auth_header(token_data: dict) -> str:
+    """Build the v2 token Authorization header value.
+
+    Args:
+        token_data: Token provisioning response data with ``key`` and ``token`` fields.
+
+    Returns:
+        The Authorization header value.
+    """
+    return f"Bearer nbt_{token_data['key']}.{token_data['token']}"
+
+
+def v2_auth_headers(authorization: str) -> dict[str, str]:
+    """Build the headers for an authenticated NetBox v2 API request.
+
+    Args:
+        authorization: The Authorization header value.
+
+    Returns:
+        The request headers.
+    """
+    return {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "Authorization": authorization,
+    }
+
+
 def get_new_admin_token(juju: jubilant.Juju, netbox_app: App, netbox_base_url: str) -> str:
     """Create an admin token for NetBox.
 
@@ -26,28 +96,10 @@ def get_new_admin_token(juju: jubilant.Juju, netbox_app: App, netbox_base_url: s
     Returns:
         The new admin token
     """
-    # Create a superuser
-    username = "".join((secrets.choice(string.ascii_letters) for i in range(8)))
-    action_create_user = juju.run(
-        f"{netbox_app.name}/0",
-        "create-superuser",
-        {"username": username, "email": "admin@example.com"},
-    )
-    assert action_create_user.status == "completed"
-    password = action_create_user.results["password"]
+    username, password = create_admin_user(juju, netbox_app)
 
     # Request a v1 token to match the callers' Token authorization scheme.
-    url = f"{netbox_base_url}/api/users/tokens/provision/"
-    headers = {
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-    }
-    res = requests.post(
-        url,
-        json={"username": username, "password": password, "version": 1},
-        timeout=5,
-        headers=headers,
-    )
+    res = provision_token(netbox_base_url, username, password, 1)
     assert res.status_code == 201, f"Token provisioning failed: HTTP {res.status_code}"
     token = res.json()["token"]
     return token
